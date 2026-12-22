@@ -8,27 +8,26 @@ This module extracts:
 
 """
 
+import sys
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
-
-# Default path for standalone testing
-XBRL_PATH = Path(
-    "data/raw/0001065280/000106528026000034/xbrl/nflx-20251231_htm.xml"
-)
 
 NAMESPACES = {
     "xbrli": "http://www.xbrl.org/2003/instance",
 }
 
+US_GAAP_PREFIX = "{http://fasb.org/us-gaap/"
+
+
+def _load_root(xbrl_file: Path) -> ET.Element:
+    return ET.parse(xbrl_file).getroot()
+
 
 # ---------------------------------------------------------------------
 # Contexts
 # ---------------------------------------------------------------------
-def parse_contexts(xbrl_file: Path) -> list[dict]:
-    tree = ET.parse(xbrl_file)
-    root = tree.getroot()
-
+def _contexts_from_root(root: ET.Element) -> list[dict]:
     contexts = []
 
     for ctx in root.findall(".//xbrli:context", NAMESPACES):
@@ -71,20 +70,21 @@ def parse_contexts(xbrl_file: Path) -> list[dict]:
     return contexts
 
 
+def parse_contexts(xbrl_file: Path) -> list[dict]:
+    return _contexts_from_root(_load_root(xbrl_file))
+
+
 # ---------------------------------------------------------------------
 # Units
 # ---------------------------------------------------------------------
-def parse_units(xbrl_file: Path) -> list[dict]:
-    tree = ET.parse(xbrl_file)
-    root = tree.getroot()
-
+def _units_from_root(root: ET.Element) -> list[dict]:
     units = []
 
     for unit in root.findall(".//xbrli:unit", NAMESPACES):
         unit_id = unit.attrib.get("id")
 
         measures = [
-            m.text for m in unit.findall("xbrli:measure", NAMESPACES)
+            m.text for m in unit.findall(".//xbrli:measure", NAMESPACES)
         ]
 
         units.append(
@@ -97,17 +97,18 @@ def parse_units(xbrl_file: Path) -> list[dict]:
     return units
 
 
+def parse_units(xbrl_file: Path) -> list[dict]:
+    return _units_from_root(_load_root(xbrl_file))
+
+
 # ---------------------------------------------------------------------
 # US-GAAP Facts
 # ---------------------------------------------------------------------
-def parse_us_gaap_facts(xbrl_file: Path) -> list[dict]:
-    tree = ET.parse(xbrl_file)
-    root = tree.getroot()
-
+def _us_gaap_facts_from_root(root: ET.Element) -> list[dict]:
     facts = []
 
     for elem in root.iter():
-        if not elem.tag.startswith("{http://fasb.org/us-gaap/"):
+        if not elem.tag.startswith(US_GAAP_PREFIX):
             continue
 
         facts.append(
@@ -121,6 +122,10 @@ def parse_us_gaap_facts(xbrl_file: Path) -> list[dict]:
         )
 
     return facts
+
+
+def parse_us_gaap_facts(xbrl_file: Path) -> list[dict]:
+    return _us_gaap_facts_from_root(_load_root(xbrl_file))
 
 
 def filter_numeric_facts(facts: list[dict]) -> list[dict]:
@@ -147,15 +152,19 @@ def build_financial_fact_rows(xbrl_file: Path) -> list[dict]:
     """
     Parse a single XBRL instance document and return numeric US-GAAP facts
     enriched with context and unit information.
+
+    The file is parsed once. Filing-level metadata (accession number, form,
+    filing date) is not in the instance document; the caller adds it before
+    loading.
     """
 
-    contexts = parse_contexts(xbrl_file)
-    units = parse_units(xbrl_file)
-    facts = parse_us_gaap_facts(xbrl_file)
+    root = _load_root(xbrl_file)
+
+    contexts = _contexts_from_root(root)
+    facts = _us_gaap_facts_from_root(root)
     numeric_facts = filter_numeric_facts(facts)
 
     context_index = {c["context_id"]: c for c in contexts}
-    unit_index = {u["unit_id"]: u for u in units}
 
     rows = []
 
@@ -182,12 +191,18 @@ def build_financial_fact_rows(xbrl_file: Path) -> list[dict]:
 
 
 # ---------------------------------------------------------------------
-# Standalone test
+# Standalone test:  python src/xbrl_parse.py path/to/instance.xml
 # ---------------------------------------------------------------------
 if __name__ == "__main__":
-    contexts = parse_contexts(XBRL_PATH)
-    units = parse_units(XBRL_PATH)
-    facts = parse_us_gaap_facts(XBRL_PATH)
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: python xbrl_parse.py <instance.xml>")
+
+    path = Path(sys.argv[1])
+    root = _load_root(path)
+
+    contexts = _contexts_from_root(root)
+    units = _units_from_root(root)
+    facts = _us_gaap_facts_from_root(root)
     numeric_facts = filter_numeric_facts(facts)
 
     print(f"Parsed {len(contexts)} contexts")
