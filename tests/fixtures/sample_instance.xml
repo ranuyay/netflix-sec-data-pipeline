@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:us-gaap="http://fasb.org/us-gaap/2025"
+            xmlns:nflx="http://www.netflix.com/20251231"
+            xmlns:iso4217="http://www.xbrl.org/2003/iso4217">
+  <xbrli:context id="c-1">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.sec.gov/CIK">0001065280</xbrli:identifier>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:startDate>2025-10-01</xbrli:startDate>
+      <xbrli:endDate>2025-12-31</xbrli:endDate>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="c-2">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.sec.gov/CIK">0001065280</xbrli:identifier>
+    </xbrli:entity>
+    <xbrli:period>
+      <xbrli:instant>2025-12-31</xbrli:instant>
+    </xbrli:period>
+  </xbrli:context>
+  <xbrli:unit id="usd">
+    <xbrli:measure>iso4217:USD</xbrli:measure>
+  </xbrli:unit>
+  <xbrli:unit id="usd-per-share">
+    <xbrli:divide>
+      <xbrli:unitNumerator><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unitNumerator>
+      <xbrli:unitDenominator><xbrli:measure>xbrli:shares</xbrli:measure></xbrli:unitDenominator>
+    </xbrli:divide>
+  </xbrli:unit>
+  <us-gaap:Revenues contextRef="c-1" unitRef="usd" decimals="-6">12000000000</us-gaap:Revenues>
+  <us-gaap:Assets contextRef="c-2" unitRef="usd" decimals="-6">50000000000</us-gaap:Assets>
+  <us-gaap:EarningsPerShareBasic contextRef="c-1" unitRef="usd-per-share" decimals="2">5.25</us-gaap:EarningsPerShareBasic>
+  <!-- text fact: no unit, must be filtered out -->
+  <us-gaap:SignificantAccountingPoliciesTextBlock contextRef="c-1">Some policy text</us-gaap:SignificantAccountingPoliciesTextBlock>
+  <!-- numeric fact whose context does not exist: must be dropped -->
+  <us-gaap:CostOfRevenue contextRef="c-missing" unitRef="usd" decimals="-6">1</us-gaap:CostOfRevenue>
+  <!-- company extension concept: not us-gaap, not parsed -->
+  <nflx:StreamingMembers contextRef="c-2" unitRef="usd" decimals="0">1</nflx:StreamingMembers>
+</xbrli:xbrl>

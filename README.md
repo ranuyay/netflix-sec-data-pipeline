@@ -1,32 +1,72 @@
 # Netflix SEC Data Pipeline
 
-End-to-end data pipeline ingesting Netflix financial disclosures from SEC XML filings,
-storing curated time-series data in Microsoft SQL Server, and supporting exploratory
-analysis in Python and data storytelling in Tableau.
+Pipeline that ingests Netflix 10-K / 10-Q filings from SEC EDGAR, parses the XBRL
+facts, and loads them into Microsoft SQL Server as a time-series fact table. The goal
+is quarterly revenue analysis and forecasting from authoritative filings.
 
-## Project Overview
+## Status
 
-This project demonstrates a full analytics workflow:
-- Programmatic ingestion of authoritative financial disclosures (SEC XML/XBRL)
-- Data staging and transformation in SQL Server
-- Exploratory data analysis in Python
-- Business-facing data storytelling in Tableau
-
-The pipeline is designed to be reproducible and extensible as new filings are published.
+| Stage | State |
+|---|---|
+| EDGAR ingestion (`src/sec_fetch.py`) | Working: resolves CIK, downloads the XBRL instance |
+| XBRL parsing (`src/xbrl_parse.py`) | Working: numeric US-GAAP facts joined to contexts |
+| SQL Server load (`src/sql_load.py`) | Working: idempotent via a unique index |
+| Quarterly derivation (Q4 = FY - 9M YTD), restatement handling | Not started |
+| Exploratory analysis, forecasting | Not started |
+| Tableau dashboard | Not started |
 
 ## Architecture
 
-SEC XML filings  
-→ Python ingestion & parsing  
-→ SQL Server (staging → data warehouse)  
-→ Python EDA  
-→ Tableau dashboards & story
+SEC EDGAR filings
+→ Python ingestion & XBRL parsing
+→ SQL Server (`analytics.financial_facts`)
+→ analysis and forecasting (planned)
+→ Tableau (planned)
 
 ## Repository Structure
 
 ```text
-src/        Pipeline code
-sql/        Database schema and tables
-notebooks/  Exploratory analysis
-data/       Raw and curated datasets
-tableau/    Tableau story design
+src/        Pipeline code (ingest, parse, load, entrypoint)
+sql/        SQL Server schema
+tests/      pytest suite with a small XBRL fixture
+data/       Created at runtime (data/raw/ is git-ignored)
+```
+
+## Setup
+
+Python 3.9+, plus the Microsoft ODBC Driver for SQL Server if you load to a database.
+
+```bash
+python -m venv .venv
+.venv/Scripts/activate            # Windows; use source .venv/bin/activate elsewhere
+pip install -r requirements-dev.txt
+```
+
+Create a `.env` file in the repo root (it is git-ignored):
+
+```text
+# SEC requires a descriptive User-Agent with a contact address
+SEC_USER_AGENT=Your Name PortfolioProject (you@example.com)
+
+# Only needed for --load
+SQL_CONNECTION_STRING=DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;DATABASE=NetflixSecAnalytics;Trusted_Connection=yes;TrustServerCertificate=yes
+```
+
+## Run
+
+```bash
+# 1. Create the database, schema and table (once)
+#    run sql/01_create_schema.sql in SSMS or sqlcmd
+
+# 2. Download and parse the latest filing, print a sample
+python src/run_pipeline.py
+
+# 3. Same, and insert into SQL Server (re-running is safe: duplicates are skipped)
+python src/run_pipeline.py --limit 4 --load
+```
+
+## Tests
+
+```bash
+python -m pytest
+```

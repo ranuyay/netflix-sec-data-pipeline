@@ -1,12 +1,18 @@
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
+.venv/
+venv/
 
 # Environment
 .env
 
 # Data
 data/raw/
+
+# Tableau extracts (regenerate from the warehouse, don't commit)
+*.hyper
 
 # OS
 .DS_Store

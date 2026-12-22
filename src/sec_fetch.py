@@ -9,20 +9,22 @@ This script:
 5. Locates and downloads XBRL instance XML or XBRL ZIP
 6. Stores raw artifacts under data/raw/
 
-Ingestion only. Parsing comes later.
+Ingestion only. Parsing lives in xbrl_parse.py.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Iterable, List, Optional, Tuple
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 
 SEC_BASE = "https://data.sec.gov"
@@ -31,6 +33,13 @@ TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 
 DEFAULT_TICKER = "NFLX"
 TARGET_FORMS = {"10-K", "10-Q"}
+
+# SEC fair-access limit is 10 requests per second; stay well under it.
+MIN_REQUEST_INTERVAL_S = 0.15
+
+# XBRL linkbase / summary files that sit next to the instance document.
+_NON_INSTANCE_SUFFIXES = ("_cal.xml", "_def.xml", "_lab.xml", "_pre.xml")
+_NON_INSTANCE_NAMES = {"filingsummary.xml"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +52,15 @@ class FilingRef:
     primary_doc: str
 
 
+@dataclass(frozen=True)
+class RawFiling:
+    """A filing whose raw artifacts have been written to disk."""
+
+    filing: FilingRef
+    instance_xml: Optional[Path]
+    xbrl_zip: Optional[Path]
+
+
 def _require_user_agent() -> str:
     ua = os.getenv("SEC_USER_AGENT", "").strip()
     if not ua:
@@ -53,21 +71,47 @@ def _require_user_agent() -> str:
     return ua
 
 
-def _session(host: str) -> requests.Session:
-    s = requests.Session()
-    s.headers.update(
-        {
-            "User-Agent": _require_user_agent(),
-            "Accept-Encoding": "gzip, deflate",
-            "Host": host,
-        }
-    )
-    return s
+_session_cache: Optional[requests.Session] = None
+_last_request_at = 0.0
+
+
+def _session() -> requests.Session:
+    """One shared session with retry/backoff on transient errors."""
+    global _session_cache
+    if _session_cache is None:
+        s = requests.Session()
+        s.headers.update(
+            {
+                "User-Agent": _require_user_agent(),
+                "Accept-Encoding": "gzip, deflate",
+            }
+        )
+        retry = Retry(
+            total=4,
+            backoff_factor=1.0,
+            status_forcelist=(429, 500, 502, 503, 504),
+            allowed_methods=("GET",),
+        )
+        adapter = HTTPAdapter(max_retries=retry)
+        s.mount("https://", adapter)
+        _session_cache = s
+    return _session_cache
+
+
+def _get(url: str, **kwargs) -> requests.Response:
+    """GET with a minimum gap between requests to respect SEC rate limits."""
+    global _last_request_at
+    wait = MIN_REQUEST_INTERVAL_S - (time.monotonic() - _last_request_at)
+    if wait > 0:
+        time.sleep(wait)
+    try:
+        return _session().get(url, **kwargs)
+    finally:
+        _last_request_at = time.monotonic()
 
 
 def resolve_cik_from_ticker(ticker: str = DEFAULT_TICKER) -> str:
-    s = _session("www.sec.gov")
-    r = s.get(TICKERS_URL, timeout=30)
+    r = _get(TICKERS_URL, timeout=30)
     r.raise_for_status()
     data = r.json()
 
@@ -79,9 +123,8 @@ def resolve_cik_from_ticker(ticker: str = DEFAULT_TICKER) -> str:
 
 
 def fetch_submissions(cik_10: str) -> dict:
-    s = _session("data.sec.gov")
     url = f"{SEC_BASE}/submissions/CIK{cik_10}.json"
-    r = s.get(url, timeout=30)
+    r = _get(url, timeout=30)
     r.raise_for_status()
     return r.json()
 
@@ -103,7 +146,7 @@ def list_recent_filings(
         if form in forms:
             out.append(
                 FilingRef(
-                    cik=submissions["cik"].zfill(10),
+                    cik=str(submissions["cik"]).zfill(10),
                     accession=acc,
                     accession_nodashes=acc.replace("-", ""),
                     form=form,
@@ -119,22 +162,34 @@ def list_recent_filings(
 def fetch_index_json(cik_10: str, accession_nodashes: str) -> dict:
     cik_no_zeros = str(int(cik_10))
     url = f"{SEC_ARCHIVES}/edgar/data/{cik_no_zeros}/{accession_nodashes}/index.json"
-    s = _session("www.sec.gov")
-    r = s.get(url, timeout=30)
+    r = _get(url, timeout=30)
     r.raise_for_status()
     return r.json()
 
 
 def pick_xbrl_files(index_json: dict) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Choose the XBRL instance document and the XBRL zip from a filing index.
+
+    Inline-XBRL filings expose the extracted instance as <prefix>_htm.xml.
+    FilingSummary.xml and the *_cal/_def/_lab/_pre linkbases are never the
+    instance, so they are excluded before ranking.
+    """
     items = index_json.get("directory", {}).get("item", [])
     names = [i["name"] for i in items if i.get("type") == "file"]
 
-    xmls = [n for n in names if n.lower().endswith(".xml")]
+    xmls = [
+        n
+        for n in names
+        if n.lower().endswith(".xml")
+        and n.lower() not in _NON_INSTANCE_NAMES
+        and not n.lower().endswith(_NON_INSTANCE_SUFFIXES)
+    ]
     zips = [n for n in names if n.lower().endswith(".zip")]
 
     instance_xml = None
     if xmls:
-        xmls.sort(key=lambda n: ("ins" not in n.lower(), n))
+        xmls.sort(key=lambda n: (not n.lower().endswith("_htm.xml"), n))
         instance_xml = xmls[0]
 
     xbrl_zip = None
@@ -145,10 +200,9 @@ def pick_xbrl_files(index_json: dict) -> Tuple[Optional[str], Optional[str]]:
     return instance_xml, xbrl_zip
 
 
-def download_file(url: str, out_path: Path, host: str) -> None:
+def download_file(url: str, out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    s = _session(host)
-    with s.get(url, stream=True, timeout=60) as r:
+    with _get(url, stream=True, timeout=60) as r:
         r.raise_for_status()
         with open(out_path, "wb") as f:
             for chunk in r.iter_content(1024 * 1024):
@@ -156,10 +210,14 @@ def download_file(url: str, out_path: Path, host: str) -> None:
                     f.write(chunk)
 
 
-def ingest_netflix_raw(limit: int = 1, out_root: Path = Path("data/raw")) -> None:
+def ingest_netflix_raw(
+    limit: int = 1, out_root: Path = Path("data/raw")
+) -> List[RawFiling]:
     cik_10 = resolve_cik_from_ticker()
     subs = fetch_submissions(cik_10)
     filings = list_recent_filings(subs, limit=limit)
+
+    results: List[RawFiling] = []
 
     for f in filings:
         out_dir = out_root / cik_10 / f.accession_nodashes
@@ -173,21 +231,20 @@ def ingest_netflix_raw(limit: int = 1, out_root: Path = Path("data/raw")) -> Non
 
         base_url = f"{SEC_ARCHIVES}/edgar/data/{int(cik_10)}/{f.accession_nodashes}"
 
+        instance_path = None
         if instance_xml:
-            download_file(
-                f"{base_url}/{instance_xml}",
-                out_dir / instance_xml,
-                "www.sec.gov",
-            )
+            instance_path = out_dir / instance_xml
+            download_file(f"{base_url}/{instance_xml}", instance_path)
 
+        zip_path = None
         if xbrl_zip:
-            download_file(
-                f"{base_url}/{xbrl_zip}",
-                out_dir / xbrl_zip,
-                "www.sec.gov",
-            )
+            zip_path = out_dir / xbrl_zip
+            download_file(f"{base_url}/{xbrl_zip}", zip_path)
 
         print(f"Downloaded {f.form} {f.filing_date} ({f.accession})")
+        results.append(RawFiling(filing=f, instance_xml=instance_path, xbrl_zip=zip_path))
+
+    return results
 
 
 def main(argv: List[str]) -> int:
